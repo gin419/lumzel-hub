@@ -1,0 +1,45 @@
+{
+  "id": "viral-radar",
+  "title": "Viral Radar",
+  "icon": "flame",
+  "category": "Content",
+  "author": "Lumzel",
+  "description": "Bot content workbench for discovering fast-rising viral topics across YouTube, TikTok, Reddit, X, and Douyin via Monid, tracking T0 to T1 hourly velocity, distilling comment pain points, and dispatching structured briefs straight to your Bot.",
+  "i18n": {
+    "en": {
+      "title": "Viral Radar",
+      "description": "Bot content workbench for discovering fast-rising viral topics across YouTube, TikTok, Reddit, X, and Douyin via Monid, tracking T0 to T1 hourly velocity, distilling comment pain points, and dispatching structured briefs straight to your Bot."
+    },
+    "zh-CN": {
+      "title": "今日爆款选题",
+      "description": "Bot 专属内容工作台：接入 Monid 聚合社媒接口（YouTube / TikTok / Reddit 免费 + X / 抖音按次扩展），执行 T0 初扫与 T1 增速复扫、归纳评论区痛点，并一键发给 Bot 开写小号帖、大号长文或口播大纲。"
+    }
+  },
+  "entry": "index.html",
+  "scopes": [
+    "bot"
+  ],
+  "permissions": [
+    "db",
+    "agent",
+    "connectors"
+  ],
+  "requires": {
+    "connectors": [
+      {
+        "id": "monid",
+        "required": true,
+        "reason": "Connect the Monid social data gateway (free YouTube / TikTok / Reddit endpoints plus pay-per-call X / Douyin extensions)",
+        "i18n": {
+          "zh-CN": {
+            "reason": "接入 Monid 聚合数据网关（YouTube / TikTok / Reddit 免费社媒接口 + X / 抖音按次扩展）"
+          }
+        }
+      }
+    ]
+  },
+  "store": {
+    "scope": "bot"
+  },
+  "version": "1.0.0"
+}

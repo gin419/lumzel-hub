@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Viral Radar</title>
+    <link rel="stylesheet" href="styles/app.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="icon-btn mobile-only"
+            id="rail-toggle"
+            aria-expanded="false"
+            aria-label="Toggle topic list"
+            title="Toggle topic list"
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <rect x="1.8" y="2.5" width="12.4" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35" />
+              <path d="M5.8 2.5v11" stroke="currentColor" stroke-width="1.35" />
+            </svg>
+          </button>
+
+          <div class="brand-group">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="16" height="16">
+                <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.35" />
+                <circle cx="10" cy="10" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.65" />
+                <path d="M10 10L15.4 5.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                <circle cx="10" cy="10" r="1.8" fill="currentColor" />
+              </svg>
+            </span>
+            <h1 class="app-title" id="app-title" data-i18n="appTitle">Viral Radar</h1>
+            <span class="mode-badge" id="mode-badge" data-i18n="modeSample">Sample Radar</span>
+            <span class="scan-time" id="scan-time"></span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button
+            type="button"
+            class="connector-pill"
+            id="btn-connector-status"
+            title="Monid connector status"
+          >
+            <span class="status-dot" id="connector-dot" aria-hidden="true"></span>
+            <span class="connector-label" id="connector-label" data-i18n="monidDisconnected">Monid Not Connected</span>
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-connect"
+            id="btn-connect-monid"
+            data-i18n="connectMonidShort"
+          >
+            Connect Monid
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-ghost"
+            id="btn-rescan-t1"
+            data-i18n="rescanT1"
+            title="Run T1 velocity rescan against T0 snapshot"
+          >
+            T1 Velocity
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-ghost"
+            id="btn-refresh"
+            data-i18n="refreshBoard"
+          >
+            Refresh
+          </button>
+        </div>
+      </header>
+
+      <!-- Compact Config & Quota Bar -->
+      <section class="config-bar" aria-label="Radar configuration">
+        <div class="config-fields">
+          <label class="field field-niche">
+            <span class="field-label" data-i18n="nicheLabel">My Niche</span>
+            <input
+              type="text"
+              class="input"
+              id="input-niche"
+              data-i18n-placeholder="nichePlaceholder"
+              placeholder="AI tools hands-on, Agents, open source"
+            />
+          </label>
+
+          <label class="field field-bench">
+            <span class="field-label" data-i18n="benchmarksLabel">Benchmarks</span>
+            <input
+              type="text"
+              class="input"
+              id="input-benchmarks"
+              data-i18n-placeholder="benchmarksPlaceholder"
+              placeholder="@karpathy, @mattshumer_, Fireship"
+            />
+          </label>
+
+          <div class="field field-quota">
+            <span class="field-label" data-i18n="quotaLabel">Output Quota</span>
+            <div class="quota-pills">
+              <label class="quota-item">
+                <span data-i18n="quotaShort">Short</span>
+                <input type="number" id="quota-short" min="0" max="20" value="3" />
+              </label>
+              <label class="quota-item">
+                <span data-i18n="quotaLong">Article</span>
+                <input type="number" id="quota-long" min="0" max="10" value="1" />
+              </label>
+              <label class="quota-item">
+                <span data-i18n="quotaVideo">Video</span>
+                <input type="number" id="quota-video" min="0" max="10" value="1" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="config-actions">
+          <div class="receipt-pill" id="receipt-pill" title="Free & paid API usage receipt">
+            <span class="receipt-calls" id="receipt-calls">Free 0/50</span>
+            <span class="receipt-sep" aria-hidden="true">·</span>
+            <span class="receipt-cost mono" id="receipt-cost">$0.00</span>
+          </div>
+
+          <button type="button" class="btn btn-brand" id="btn-scan">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path
+                d="M8.5 1.8L3.2 9h4.3l-.7 5.2L12.8 7H8.5l.7-5.2z"
+                fill="currentColor"
+              />
+            </svg>
+            <span id="btn-scan-label" data-i18n="runScan">Find Topics</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Platform Source Cards Row -->
+      <section class="platform-strip" id="platform-strip" aria-label="Platform data sources"></section>
+
+      <!-- Disconnected / Sample Mode Banner -->
+      <div class="notice-banner" id="notice-banner" hidden>
+        <div class="notice-copy">
+          <span class="notice-badge" id="notice-badge">SAMPLE</span>
+          <span class="notice-text" id="notice-text"></span>
+        </div>
+        <div class="notice-actions">
+          <button type="button" class="btn btn-brand-soft sm" id="btn-banner-connect" data-i18n="connectMonidBanner">
+            Connect Monid (OAuth / Free YouTube·TikTok·Reddit)
+          </button>
+          <button type="button" class="btn btn-ghost sm" id="btn-toggle-sample" hidden></button>
+        </div>
+      </div>
+
+      <!-- Main Two-Pane Workspace -->
+      <div class="workspace" id="workspace">
+        <div class="rail-scrim" id="rail-scrim" hidden></div>
+
+        <!-- Left Pane: Topic Velocity Leaderboard -->
+        <aside class="rail" id="rail" aria-label="Topic velocity leaderboard">
+          <div class="rail-head">
+            <div class="filter-row" id="filter-row" role="tablist" aria-label="Topic filters"></div>
+            <div class="search-wrap">
+              <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                <path d="M10.5 10.5L13.8 13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+              <input
+                type="search"
+                class="input search-input"
+                id="search-input"
+                data-i18n-placeholder="searchPlaceholder"
+                placeholder="Filter topics, tags, platforms…"
+              />
+              <span class="list-count mono" id="list-count">0</span>
+            </div>
+          </div>
+
+          <div class="topic-list" id="topic-list" role="listbox" aria-label="Trending topics"></div>
+        </aside>
+
+        <!-- Right Pane: Topic Detail Drawer -->
+        <main class="detail-pane" id="detail-pane" aria-live="polite">
+          <div class="detail-empty" id="detail-empty" hidden>
+            <p data-i18n="selectTopicPrompt">Select a topic from the velocity leaderboard to inspect details.</p>
+            <button type="button" class="btn btn-ghost mobile-only" id="btn-open-list-empty" data-i18n="openListBtn">
+              Open Topic List
+            </button>
+          </div>
+
+          <article class="detail-body" id="detail-body"></article>
+        </main>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="/sdk.js"></script>
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

@@ -38,6 +38,7 @@ A single repository can host both **Loadouts** (complete Agent persona + instruc
 | ID | Category | Title | Capabilities |
 | :--- | :--- | :--- | :--- |
 | `spec-workbench` | `Workflow` | Spec Workbench | Visual design docs, tickets, clickable prototypes + bundled `spec-workbench-*` skills & subagents |
+| `viral-radar` | `Content` | Viral Radar (`bot` scope) | Bot content workbench with Monid MCP social gateway (free YouTube/TikTok/Reddit + pay-per-call X/Douyin), T0→T1 hourly velocity ranking, comment pain-point synthesis, and one-click Bot writing dispatch |
 
 
 ---

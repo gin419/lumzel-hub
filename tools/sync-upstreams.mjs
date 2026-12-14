@@ -1596,10 +1596,12 @@ const DECK_FIELDS = new Set([
   'icon',
   'entry',
   'lib',
+  'scopes',
   'uses',
   'loadout',
   'agent',
   'permissions',
+  'requires',
   'capabilities',
   'store',
   'params',
@@ -1607,8 +1609,22 @@ const DECK_FIELDS = new Set([
   'workflows',
   'version',
 ]);
+const DECK_SCOPES = new Set(['project', 'bot', 'global']);
 const DECK_USES_KEYS = new Set(['skills', 'mcp', 'agents', 'hooks', 'rules']);
-const DECK_PERMISSIONS = new Set(['agent', 'db', 'files', 'upload', 'exec', 'fetch', 'open', 'workflow', 'lumzel']);
+const DECK_PERMISSIONS = new Set([
+  'agent',
+  'db',
+  'files',
+  'upload',
+  'exec',
+  'fetch',
+  'open',
+  'workflow',
+  'lumzel',
+  'connectors',
+]);
+const DECK_REQUIRES_KEYS = new Set(['connectors']);
+const DECK_REQUIRED_CONNECTOR_KEYS = new Set(['id', 'required', 'reason', 'i18n']);
 const DECK_AGENT_KEYS = new Set(['provider', 'model', 'effort', 'permissions', 'loadout', 'plan']);
 const DECK_CAPABILITY_KEYS = new Set(['files', 'exec', 'fetch', 'open', 'lumzel']);
 const DECK_LUMZEL_TOOLS = new Set([
@@ -2176,6 +2192,17 @@ function verifyDeckManifest(entry, deckDir, deckJsonPath, errors) {
       );
     }
   }
+  if (manifest.scopes !== undefined) {
+    if (!Array.isArray(manifest.scopes) || manifest.scopes.length === 0 || manifest.scopes.some((x) => typeof x !== 'string')) {
+      errors.push(`[deck:${entry.id}] deck.json.scopes must be a non-empty array of strings`);
+    } else {
+      for (const scope of manifest.scopes) {
+        if (!DECK_SCOPES.has(scope)) {
+          errors.push(`[deck:${entry.id}] unknown deck.json.scopes entry ${JSON.stringify(scope)}`);
+        }
+      }
+    }
+  }
   if (manifest.uses !== undefined) {
     if (!isPlainObject(manifest.uses)) {
       errors.push(`[deck:${entry.id}] deck.json.uses must be an object`);
@@ -2196,6 +2223,42 @@ function verifyDeckManifest(entry, deckDir, deckJsonPath, errors) {
       for (const perm of manifest.permissions) {
         if (!DECK_PERMISSIONS.has(perm)) {
           errors.push(`[deck:${entry.id}] unknown permission ${JSON.stringify(perm)}`);
+        }
+      }
+    }
+  }
+  if (manifest.requires !== undefined) {
+    if (!isPlainObject(manifest.requires)) {
+      errors.push(`[deck:${entry.id}] deck.json.requires must be an object`);
+    } else {
+      for (const [k, v] of Object.entries(manifest.requires)) {
+        if (!DECK_REQUIRES_KEYS.has(k)) {
+          errors.push(`[deck:${entry.id}] deck.json.requires has unknown key ${JSON.stringify(k)}`);
+        } else if (k === 'connectors') {
+          if (!Array.isArray(v)) {
+            errors.push(`[deck:${entry.id}] deck.json.requires.connectors must be an array`);
+          } else {
+            for (const item of v) {
+              if (!isPlainObject(item)) {
+                errors.push(`[deck:${entry.id}] deck.json.requires.connectors[] must be an object`);
+                continue;
+              }
+              for (const ck of Object.keys(item)) {
+                if (!DECK_REQUIRED_CONNECTOR_KEYS.has(ck)) {
+                  errors.push(`[deck:${entry.id}] deck.json.requires.connectors[] has unknown key ${JSON.stringify(ck)}`);
+                }
+              }
+              if (!isNonEmptyString(item.id)) {
+                errors.push(`[deck:${entry.id}] deck.json.requires.connectors[].id must be a non-empty string`);
+              }
+              if (item.required !== undefined && typeof item.required !== 'boolean') {
+                errors.push(`[deck:${entry.id}] deck.json.requires.connectors[].required must be a boolean`);
+              }
+              if (item.reason !== undefined && !isNonEmptyString(item.reason)) {
+                errors.push(`[deck:${entry.id}] deck.json.requires.connectors[].reason must be a non-empty string`);
+              }
+            }
+          }
         }
       }
     }
@@ -2263,7 +2326,12 @@ function verifyDeckManifest(entry, deckDir, deckJsonPath, errors) {
           errors.push(`[deck:${entry.id}] deck.json.store has unknown key ${JSON.stringify(k)}`);
         }
       }
-      if (manifest.store.scope !== undefined && manifest.store.scope !== 'project' && manifest.store.scope !== 'user') {
+      if (
+        manifest.store.scope !== undefined &&
+        manifest.store.scope !== 'project' &&
+        manifest.store.scope !== 'user' &&
+        manifest.store.scope !== 'bot'
+      ) {
         errors.push(`[deck:${entry.id}] unknown deck.json.store.scope ${JSON.stringify(manifest.store.scope)}`);
       }
       if (manifest.store.migrations !== undefined) {

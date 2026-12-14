@@ -1,47 +1,61 @@
-// Viral Radar Bot Deck controller.
-import { t, setLocale, getLocale, applyI18n, buildBotPrompt } from './i18n.js';
-import { PLATFORM_DEFS, getSampleProfile, getSampleRadar } from './sample.js';
+// Viral Radar Content Studio Controller — 1:1 Topic Hub + 10 Interactive Modules + Monid Engine.
+import { t, setLocale, getLocale, applyI18n, buildBotPrompt, formatNum } from './i18n.js';
+import { PLATFORM_CARDS, getDefaultProfile, getSampleRadar } from './sample.js';
 import {
   safeStoreGet,
   safeStorePut,
   getBotAndConnectorStatus,
   authorizeMonid,
   onConnectorChange,
+  inspectMonidTools,
   sendBriefToBot,
   createInitialReceipt,
   getFreeCallsLastHour,
   runLiveMonidT0Scan,
-  computeT1VelocityDiff,
+  computeT1Velocity,
 } from './engine.js';
 import {
-  renderPlatformStrip,
+  NAV_ITEMS,
+  formatEditionBadge,
+  renderSidebarNav,
+  renderSubtabs,
+  renderSourcePills,
+  renderPlatformStatCards,
   renderFilterRow,
-  renderTopicCard,
-  renderDetailPane,
-  formatScanTime,
+  renderTopicRow,
+  renderTopicDetail,
+  renderAltSubtab,
+  renderStudioModule,
 } from './render.js';
 
 const $ = (id) => document.getElementById(id);
-const BATCH_SIZE = 20;
+const BATCH_SIZE = 24;
 
 const state = {
   preview: false,
   theme: 'light',
   monidConnected: false,
-  botContext: null,
-  profile: getSampleProfile('en'),
-  enabledPlatforms: new Set(PLATFORM_DEFS.filter((p) => p.defaultEnabled).map((p) => p.id)),
+  activeModule: 'topics',
+  activeSubtab: 'board', // 'picks' | 'board' | 'evergreen' | 'fresh'
+  activeFilter: 'all',
+  profile: getDefaultProfile('en'),
+  enabledPlatforms: new Set(PLATFORM_CARDS.filter((p) => p.defaultEnabled).map((p) => p.id)),
   receipt: createInitialReceipt(null),
   radar: null,
   t0Snapshot: null,
-  doneIds: new Set(),
-  activeFilter: 'all',
-  search: '',
   selectedId: null,
-  renderedCount: 0,
+  doneIds: new Set(),
+  shortQueue: [],
+  drafts: [],
+  sponsors: [],
+  assets: [],
+  reviews: [],
+  schedule: { t0Time: '09:00', t1Time: '11:30' },
+  discoveredToolsText: '',
   filteredTopics: [],
+  renderedCount: 0,
   scanning: false,
-  railOpen: false,
+  navOpen: false,
 };
 
 let listObserver = null;
@@ -59,6 +73,30 @@ function showToast(msg) {
   }, 2800);
 }
 
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function schedulePersist() {
   if (state.preview) return;
   clearTimeout(saveTimer);
@@ -68,145 +106,119 @@ function schedulePersist() {
       safeStorePut('platforms', Array.from(state.enabledPlatforms)),
       safeStorePut('doneIds', Array.from(state.doneIds)),
       safeStorePut('receipt', state.receipt),
-      state.t0Snapshot ? safeStorePut('t0Snapshot', state.t0Snapshot) : Promise.resolve(),
+      safeStorePut('shortQueue', state.shortQueue),
+      safeStorePut('drafts', state.drafts),
+      safeStorePut('sponsors', state.sponsors),
+      safeStorePut('assets', state.assets),
+      safeStorePut('reviews', state.reviews),
+      safeStorePut('schedule', state.schedule),
+      state.t0Snapshot && state.t0Snapshot.mode !== 'sample' ? safeStorePut('t0Snapshot', state.t0Snapshot) : Promise.resolve(),
       state.radar && state.radar.mode !== 'sample' ? safeStorePut('lastRadar', state.radar) : Promise.resolve(),
     ]);
   }, 240);
 }
 
-function setRailOpen(open) {
-  state.railOpen = Boolean(open);
-  const ws = $('workspace');
-  const toggle = $('rail-toggle');
-  if (ws) ws.classList.toggle('rail-open', state.railOpen);
-  if (toggle) toggle.setAttribute('aria-expanded', state.railOpen ? 'true' : 'false');
+function setNavOpen(open) {
+  state.navOpen = Boolean(open);
+  $('shell')?.classList.toggle('nav-open', state.navOpen);
+  const scrim = $('nav-scrim');
+  if (scrim) scrim.hidden = !state.navOpen;
+  $('btn-toggle-nav')?.setAttribute('aria-expanded', state.navOpen ? 'true' : 'false');
 }
 
-function renderTopStatus() {
-  const badge = $('mode-badge');
-  const mode = state.radar?.mode || 'sample';
-  if (badge) {
-    badge.className = 'mode-badge' + (mode === 't1' ? ' velocity' : mode === 't0' ? ' live' : '');
-    badge.textContent = mode === 't1' ? t('modeT1') : mode === 't0' ? t('modeT0') : t('modeSample');
+function renderSidebar() {
+  const nav = $('sidebar-nav');
+  if (nav) {
+    nav.innerHTML = renderSidebarNav({
+      activeModule: state.activeModule,
+      badges: {
+        'short-queue': state.shortQueue.length,
+        drafts: state.drafts.length,
+        sponsors: state.sponsors.length,
+        assets: state.assets.length,
+      },
+    });
   }
-
-  const scanTime = $('scan-time');
-  if (scanTime) {
-    scanTime.textContent = formatScanTime(state.radar?.scannedAt);
+  const foot = $('sidebar-status');
+  if (foot) {
+    foot.innerHTML = `<span class="dot ${state.monidConnected ? 'ok' : 'warn'}"></span><span>${
+      state.monidConnected ? t('monidConnectedPill') : 'Monid'
+    }</span>`;
   }
+}
 
-  const connPill = $('btn-connector-status');
-  const connLabel = $('connector-label');
-  const btnConnect = $('btn-connect-monid');
-  if (connPill) connPill.classList.toggle('connected', state.monidConnected);
-  if (connLabel) connLabel.textContent = state.monidConnected ? t('monidConnected') : t('monidDisconnected');
-  if (btnConnect) btnConnect.hidden = state.monidConnected;
-
-  const freeUsed = getFreeCallsLastHour(state.receipt);
-  const callsEl = $('receipt-calls');
-  const costEl = $('receipt-cost');
-  if (callsEl) {
-    const freeStr = t('freeCalls', { used: freeUsed, limit: state.receipt.freeLimit });
-    callsEl.textContent =
-      state.receipt.paidCalls > 0
-        ? `${freeStr} · ${t('paidCalls', { count: state.receipt.paidCalls })}`
-        : freeStr;
+function renderHeaderAndMeta() {
+  const isTopics = state.activeModule === 'topics';
+  const subtabs = $('subtabs');
+  const crumb = $('module-crumb');
+  if (subtabs) {
+    subtabs.hidden = !isTopics;
+    if (isTopics) subtabs.innerHTML = renderSubtabs(state.activeSubtab);
   }
-  if (costEl) {
-    const cost = Number(state.receipt.costUsd || 0);
-    costEl.textContent = `$${cost.toFixed(2)}`;
-    costEl.classList.toggle('paid', cost > 0);
-  }
-
-  // Notice banner
-  const banner = $('notice-banner');
-  const bannerBadge = $('notice-badge');
-  const bannerText = $('notice-text');
-  const bannerConnect = $('btn-banner-connect');
-  const toggleSample = $('btn-toggle-sample');
-  if (banner && bannerText) {
-    if (state.preview) {
-      banner.hidden = false;
-      if (bannerBadge) bannerBadge.textContent = 'PREVIEW';
-      bannerText.textContent = t('noticePreview');
-      if (bannerConnect) bannerConnect.hidden = true;
-      if (toggleSample) toggleSample.hidden = true;
-    } else if (!state.monidConnected) {
-      banner.hidden = false;
-      if (bannerBadge) bannerBadge.textContent = 'SAMPLE';
-      bannerText.textContent = t('noticeDisconnected');
-      if (bannerConnect) bannerConnect.hidden = false;
-      if (toggleSample) toggleSample.hidden = true;
-    } else if (mode === 'sample') {
-      banner.hidden = false;
-      if (bannerBadge) bannerBadge.textContent = 'READY';
-      bannerText.textContent = t('noticeConnectedSample');
-      if (bannerConnect) bannerConnect.hidden = true;
-      if (toggleSample) {
-        toggleSample.hidden = false;
-        toggleSample.textContent = t('switchToLive');
-      }
-    } else {
-      banner.hidden = true;
+  if (crumb) {
+    crumb.hidden = isTopics;
+    if (!isTopics) {
+      const def = NAV_ITEMS.find((x) => x.id === state.activeModule);
+      crumb.textContent = def ? t(def.key) : '';
     }
   }
+
+  const edition = $('edition-pill');
+  if (edition) edition.textContent = formatEditionBadge(state.radar?.scannedAt);
+
+  const pills = $('source-pills');
+  if (pills) {
+    pills.innerHTML = renderSourcePills({
+      monidConnected: state.monidConnected,
+      enabledPlatforms: state.enabledPlatforms,
+    });
+  }
+
+  const receiptEl = $('receipt-line');
+  if (receiptEl) {
+    const freeUsed = getFreeCallsLastHour(state.receipt);
+    receiptEl.textContent = t('receiptLine', {
+      free: freeUsed,
+      paid: state.receipt.paidCalls,
+      cost: state.receipt.costUsd > 0 ? state.receipt.costUsd.toFixed(2) : '0',
+    });
+  }
+
+  const statCards = $('stat-cards');
+  if (statCards) {
+    statCards.innerHTML = renderPlatformStatCards({
+      platformStats: state.radar?.platformStats || {},
+      enabledPlatforms: state.enabledPlatforms,
+    });
+  }
 }
 
-function renderPlatforms() {
-  const strip = $('platform-strip');
-  if (!strip) return;
-  strip.innerHTML = renderPlatformStrip({
-    enabledPlatforms: state.enabledPlatforms,
-    platformCounts: state.radar?.platformCounts || {},
-  });
-}
-
-function computeFilteredTopics() {
+function getFilteredTopics() {
   const topics = state.radar?.topics || [];
-  const q = state.search.trim().toLowerCase();
-  const counts = {
-    all: topics.length,
-    rising: topics.filter((tp) => tp.rising).length,
-    video: topics.filter((tp) => tp.videoFit).length,
-    sponsor: topics.filter((tp) => tp.sponsorReady).length,
-    undone: topics.filter((tp) => !state.doneIds.has(tp.id)).length,
-  };
-
-  const filtered = topics.filter((tp) => {
+  return topics.filter((tp) => {
     if (state.activeFilter === 'rising' && !tp.rising) return false;
     if (state.activeFilter === 'video' && !tp.videoFit) return false;
     if (state.activeFilter === 'sponsor' && !tp.sponsorReady) return false;
     if (state.activeFilter === 'undone' && state.doneIds.has(tp.id)) return false;
-    if (q) {
-      const hay = [
-        tp.title,
-        ...(tp.tags || []).map((x) => x.label),
-        ...(tp.platforms || []),
-        tp.whyWorth,
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
     return true;
   });
-
-  return { filtered, counts };
 }
 
-function appendNextBatch() {
+function appendNextTopicBatch() {
   const container = $('topic-list');
   if (!container) return;
-  const oldSentinel = container.querySelector('.list-sentinel');
-  if (oldSentinel) oldSentinel.remove();
+  const oldSent = container.querySelector('.list-sentinel');
+  if (oldSent) oldSent.remove();
 
+  const shortIds = new Set(state.shortQueue.map((q) => q.topicId));
   const slice = state.filteredTopics.slice(state.renderedCount, state.renderedCount + BATCH_SIZE);
   if (slice.length > 0) {
     const html = slice
       .map((tp) =>
-        renderTopicCard(tp, {
+        renderTopicRow(tp, {
           selected: tp.id === state.selectedId,
           done: state.doneIds.has(tp.id),
+          inShortQueue: shortIds.has(tp.id),
         }),
       )
       .join('');
@@ -215,25 +227,20 @@ function appendNextBatch() {
   }
 
   if (state.renderedCount < state.filteredTopics.length) {
-    const sentinel = document.createElement('div');
-    sentinel.className = 'list-sentinel';
-    sentinel.textContent = t('loadMoreHint');
-    container.appendChild(sentinel);
-    if (listObserver) listObserver.observe(sentinel);
+    const sent = document.createElement('div');
+    sent.className = 'list-sentinel';
+    sent.textContent = '…';
+    container.appendChild(sent);
+    if (listObserver) listObserver.observe(sent);
   }
 }
 
-function renderListAndFilters() {
-  const { filtered, counts } = computeFilteredTopics();
-  state.filteredTopics = filtered;
-
+function renderBoardAndDetail() {
   const filterRow = $('filter-row');
-  if (filterRow) {
-    filterRow.innerHTML = renderFilterRow({ activeFilter: state.activeFilter, counts });
-  }
+  if (filterRow) filterRow.innerHTML = renderFilterRow(state.activeFilter);
 
-  const countEl = $('list-count');
-  if (countEl) countEl.textContent = String(filtered.length);
+  const filtered = getFilteredTopics();
+  state.filteredTopics = filtered;
 
   if (filtered.length > 0 && !filtered.some((tp) => tp.id === state.selectedId)) {
     state.selectedId = filtered[0].id;
@@ -241,72 +248,72 @@ function renderListAndFilters() {
     state.selectedId = null;
   }
 
-  const container = $('topic-list');
-  if (!container) return;
-  if (listObserver) listObserver.disconnect();
-  container.innerHTML = '';
-  state.renderedCount = 0;
+  const list = $('topic-list');
+  if (list) {
+    if (listObserver) listObserver.disconnect();
+    list.innerHTML = '';
+    state.renderedCount = 0;
 
-  if (filtered.length === 0) {
-    container.innerHTML = `<div class="list-sentinel">${t('emptyFiltered')}</div>`;
-    renderDetail();
-    return;
+    if (filtered.length === 0) {
+      list.innerHTML = `<div class="list-sentinel">${t('emptyFiltered')}</div>`;
+    } else {
+      if (typeof IntersectionObserver === 'function') {
+        listObserver = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) appendNextTopicBatch();
+          },
+          { root: list, rootMargin: '120px' },
+        );
+      }
+      appendNextTopicBatch();
+    }
   }
 
-  if (typeof IntersectionObserver === 'function') {
-    listObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          appendNextBatch();
-        }
-      },
-      { root: container, rootMargin: '120px' },
-    );
-  }
-  appendNextBatch();
   renderDetail();
 }
 
-function patchListSelection(prevId, nextId) {
-  const container = $('topic-list');
-  if (!container) return;
-  if (prevId) {
-    const prevEl = container.querySelector(`[data-topic-id="${CSS.escape(prevId)}"]`);
-    if (prevEl) {
-      prevEl.classList.remove('selected');
-      prevEl.setAttribute('aria-selected', 'false');
-    }
-  }
-  if (nextId) {
-    const nextEl = container.querySelector(`[data-topic-id="${CSS.escape(nextId)}"]`);
-    if (nextEl) {
-      nextEl.classList.add('selected');
-      nextEl.setAttribute('aria-selected', 'true');
-    }
-  }
+function renderDetail() {
+  const detailEl = $('detail-body');
+  if (!detailEl) return;
+  const topic = (state.radar?.topics || []).find((tp) => tp.id === state.selectedId) || state.filteredTopics[0] || null;
+  detailEl.innerHTML = topic ? renderTopicDetail(topic) : `<p class="list-sentinel">${t('emptyFiltered')}</p>`;
 }
 
-function renderDetail() {
-  const emptyEl = $('detail-empty');
-  const bodyEl = $('detail-body');
-  if (!bodyEl || !emptyEl) return;
+function renderActiveView() {
+  renderSidebar();
+  renderHeaderAndMeta();
 
-  const topic = (state.radar?.topics || []).find((tp) => tp.id === state.selectedId) || null;
-  if (!topic) {
-    emptyEl.hidden = false;
-    bodyEl.hidden = true;
-    bodyEl.innerHTML = '';
-    return;
+  const viewTopics = $('view-topics');
+  const viewModule = $('view-module');
+  const isTopics = state.activeModule === 'topics';
+  if (viewTopics) viewTopics.hidden = !isTopics;
+  if (viewModule) viewModule.hidden = isTopics;
+
+  if (isTopics) {
+    const isBoard = state.activeSubtab === 'board';
+    const boardEl = $('subview-board');
+    const altEl = $('subview-alt');
+    if (boardEl) boardEl.hidden = !isBoard;
+    if (altEl) {
+      altEl.hidden = isBoard;
+      if (!isBoard) {
+        altEl.innerHTML = renderAltSubtab({
+          subtab: state.activeSubtab,
+          topics: state.radar?.topics || [],
+          profile: state.profile,
+        });
+      }
+    }
+    if (isBoard) renderBoardAndDetail();
+  } else if (viewModule) {
+    viewModule.innerHTML = renderStudioModule(state);
   }
-  emptyEl.hidden = true;
-  bodyEl.hidden = false;
-  bodyEl.innerHTML = renderDetailPane(topic, { done: state.doneIds.has(topic.id) });
 }
 
 function syncProfileInputs() {
   if ($('input-niche')) $('input-niche').value = state.profile.niche || '';
   if ($('input-benchmarks')) $('input-benchmarks').value = state.profile.benchmarks || '';
-  if ($('quota-short')) $('quota-short').value = String(state.profile.quotaShort ?? 3);
+  if ($('quota-short')) $('quota-short').value = String(state.profile.quotaShort ?? 6);
   if ($('quota-long')) $('quota-long').value = String(state.profile.quotaLong ?? 1);
   if ($('quota-video')) $('quota-video').value = String(state.profile.quotaVideo ?? 1);
 }
@@ -322,19 +329,31 @@ function readProfileInputs() {
   schedulePersist();
 }
 
+function setProgress(text) {
+  const el = $('scan-progress');
+  if (!el) return;
+  if (text) {
+    el.textContent = text;
+    el.hidden = false;
+  } else {
+    el.hidden = true;
+  }
+}
+
 async function handleConnectMonid() {
   if (state.preview) {
-    showToast(t('toastConnectUnavailable'));
+    showToast(t('connectUnavailable'));
     return;
   }
   const ok = await authorizeMonid();
   if (ok) {
-    showToast(t('toastConnectTriggered'));
-    const status = await getBotAndConnectorStatus();
-    state.monidConnected = status.monidConnected;
-    renderTopStatus();
+    showToast(t('connectOpened'));
+    const next = await getBotAndConnectorStatus();
+    state.monidConnected = next.monidConnected;
+    renderHeaderAndMeta();
+    renderSidebar();
   } else {
-    showToast(t('toastConnectUnavailable'));
+    showToast(t('connectUnavailable'));
   }
 }
 
@@ -345,18 +364,16 @@ async function handleRunScan() {
   if (!state.monidConnected || state.preview) {
     state.radar = getSampleRadar(getLocale());
     state.t0Snapshot = state.radar;
-    renderTopStatus();
-    renderPlatforms();
-    renderListAndFilters();
-    showToast(state.preview ? t('toastRefreshed') : t('noticeDisconnected'));
+    renderActiveView();
+    showToast(t('scanSampleHint'));
     return;
   }
 
   state.scanning = true;
   const btn = $('btn-scan');
-  const btnLabel = $('btn-scan-label');
+  const lbl = $('btn-scan-label');
   if (btn) btn.disabled = true;
-  if (btnLabel) btnLabel.textContent = t('scanning');
+  if (lbl) lbl.textContent = t('scanning');
 
   try {
     const result = await runLiveMonidT0Scan({
@@ -364,229 +381,375 @@ async function handleRunScan() {
       enabledPlatforms: state.enabledPlatforms,
       receipt: state.receipt,
       locale: getLocale(),
+      onProgress: (msg) => setProgress(msg),
     });
+
     if (result.topics.length > 0) {
       state.radar = result;
       state.t0Snapshot = result;
+      state.selectedId = result.topics[0].id;
       schedulePersist();
-      showToast(
-        t('toastScanDone', {
-          count: result.topics.length,
-          free: result.freeCallsUsed,
-          cost: state.receipt.costUsd.toFixed(2),
-        }),
-      );
+      showToast(t('scanDoneLive', { count: result.topics.length, items: result.diagnostics.totalItems }));
     } else {
-      state.radar = getSampleRadar(getLocale());
-      showToast(t('toastRefreshed'));
+      showToast(t('scanNoItems', { tools: result.diagnostics.toolsCount }));
     }
   } catch (err) {
-    if (err && err.code === 'RATE_LIMIT') {
-      showToast(
-        t('toastRateLimit', {
-          used: getFreeCallsLastHour(state.receipt),
-          limit: state.receipt.freeLimit,
-        }),
-      );
-    } else {
-      showToast(String(err?.message || 'Scan failed'));
-    }
+    showToast(String(err?.message || 'Scan failed'));
   } finally {
     state.scanning = false;
+    setProgress('');
     if (btn) btn.disabled = false;
-    if (btnLabel) btnLabel.textContent = t('runScan');
-    renderTopStatus();
-    renderPlatforms();
-    renderListAndFilters();
+    if (lbl) lbl.textContent = t('runScan');
+    renderActiveView();
   }
 }
 
 async function handleRescanT1() {
   if (state.scanning) return;
   readProfileInputs();
-
-  if (!state.monidConnected || state.preview || !state.t0Snapshot || state.t0Snapshot.mode === 'sample') {
-    const base = state.radar || getSampleRadar(getLocale());
-    const simulated = {
-      ...base,
-      mode: 't1',
-      scannedAt: new Date().toISOString(),
-      topics: base.topics
-        .map((tp, idx) => ({
-          ...tp,
-          velocityPerHour: Math.round(tp.velocityPerHour * (idx < 3 ? 1.18 : 1.04)),
-          velocityMultiplier: Number((tp.velocityMultiplier + (idx < 3 ? 0.4 : 0.1)).toFixed(1)),
-          rising: idx < 4 ? true : tp.rising,
-        }))
-        .sort((a, b) => b.velocityPerHour - a.velocityPerHour)
-        .map((tp, idx) => ({ ...tp, rank: idx + 1 })),
-    };
-    state.radar = simulated;
-    renderTopStatus();
-    renderListAndFilters();
-    showToast(t('toastT1Sample'));
-    return;
-  }
-
-  state.scanning = true;
-  const btn = $('btn-rescan-t1');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = t('rescanning');
-  }
-  try {
-    const t1Raw = await runLiveMonidT0Scan({
-      profile: state.profile,
-      enabledPlatforms: state.enabledPlatforms,
-      receipt: state.receipt,
-      locale: getLocale(),
-    });
-    const diffed = computeT1VelocityDiff(state.t0Snapshot, t1Raw);
-    state.radar = diffed;
-    schedulePersist();
-    showToast(
-      t('toastT1Done', {
-        kept: diffed.topics.length,
-        dropped: diffed.droppedStagnant || 0,
-      }),
-    );
-  } catch (err) {
-    showToast(String(err?.message || 'T1 rescan failed'));
-  } finally {
-    state.scanning = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = t('rescanT1');
-    }
-    renderTopStatus();
-    renderPlatforms();
-    renderListAndFilters();
-  }
+  const base = state.radar || getSampleRadar(getLocale());
+  const next = computeT1Velocity(state.t0Snapshot || base, base);
+  state.radar = next;
+  schedulePersist();
+  renderActiveView();
+  showToast(t('t1Done', { count: next.topics.filter((tp) => tp.rising).length }));
 }
 
-async function handleDetailAction(action, angleIdx) {
-  const topic = (state.radar?.topics || []).find((tp) => tp.id === state.selectedId);
+async function handleTopicAction(action, topic, extraIdx) {
   if (!topic) return;
 
-  if (action === 'toggle-done') {
-    if (state.doneIds.has(topic.id)) {
-      state.doneIds.delete(topic.id);
-      showToast(t('toastUnmarkedDone'));
-    } else {
-      state.doneIds.add(topic.id);
-      showToast(t('toastMarkedDone'));
+  if (action === 'short-post') {
+    if (!state.shortQueue.some((q) => q.topicId === topic.id)) {
+      state.shortQueue.unshift({
+        id: `sq-${Date.now()}`,
+        topicId: topic.id,
+        title: topic.title,
+        hook: topic.openingExample || topic.whyWorth,
+        sent: false,
+      });
     }
+    state.doneIds.add(topic.id);
     schedulePersist();
-    renderListAndFilters();
+    renderSidebar();
+    renderBoardAndDetail();
+
+    const prompt = buildBotPrompt('short-post', topic, state.profile);
+    const sent = !state.preview && (await sendBriefToBot({ text: prompt, title: `${t('btnShortPost')}: ${topic.title}` }));
+    showToast(sent ? t('addedShortQueue') : t('addedShortPreview'));
     return;
   }
 
-  const angle = action === 'angle' ? topic.angles?.[Number(angleIdx)] || null : null;
-  const promptText = buildBotPrompt(action, topic, state.profile, angle);
-  const labelMap = {
-    'short-post': t('actionShortPost'),
-    'long-article': t('actionLongArticle'),
-    'video-script': t('actionVideoScript'),
-    angle: angle?.type || t('useAngleBtn'),
-  };
-  const label = labelMap[action] || action;
+  if (action === 'long-article') {
+    if (!state.drafts.some((d) => d.topicId === topic.id)) {
+      state.drafts.unshift({
+        id: `dr-${Date.now()}`,
+        topicId: topic.id,
+        title: topic.title,
+        format: getLocale() === 'zh-CN' ? '大号长文' : 'Long Article',
+        notes: `${topic.whyWorth}\n\n${topic.openingExample || ''}`,
+      });
+    }
+    state.doneIds.add(topic.id);
+    schedulePersist();
+    renderSidebar();
 
-  if (state.preview) {
-    showToast(t('toastPreviewSend'));
+    const prompt = buildBotPrompt('long-article', topic, state.profile);
+    const sent = !state.preview && (await sendBriefToBot({ text: prompt, title: `${t('btnLongArticle')}: ${topic.title}` }));
+    showToast(sent ? t('addedDraftStudio') : t('addedDraftPreview'));
     return;
   }
 
-  const sent = await sendBriefToBot({
-    text: promptText,
-    title: `${label}: ${topic.title}`,
-  });
-  if (sent) {
-    showToast(t('toastSentToBot', { label }));
-  } else {
-    showToast(t('toastPreviewSend'));
+  if (action === 'sponsor') {
+    const pitch = `#${topic.rank} ${topic.title}\n${topic.whyWorth}\n${t('colViews')}: ${formatNum(topic.views)} | +${formatNum(topic.velocityPerHour)}/h`;
+    if (!state.sponsors.some((s) => s.topicId === topic.id)) {
+      state.sponsors.unshift({ id: `sp-${Date.now()}`, topicId: topic.id, title: topic.title, pitch });
+      schedulePersist();
+      renderSidebar();
+    }
+    await copyToClipboard(pitch);
+    showToast(t('copiedSponsor'));
+    return;
+  }
+
+  if (action === 'copy-top10') {
+    const text = (state.radar?.topics || [])
+      .slice(0, 10)
+      .map((tp) => `#${tp.rank} ${tp.title} (${formatNum(tp.views)} / +${formatNum(tp.velocityPerHour)}/h)`)
+      .join('\n');
+    await copyToClipboard(text);
+    showToast(t('copiedTop10'));
+    return;
+  }
+
+  if (action === 'save-asset') {
+    const post = topic.posts?.[Number(extraIdx)];
+    if (!post) return;
+    state.assets.unshift({
+      id: `as-${Date.now()}`,
+      topicTitle: topic.title,
+      author: post.author,
+      excerpt: post.excerpt,
+      url: post.url,
+    });
+    schedulePersist();
+    renderSidebar();
+    showToast(t('bookmarkSaved'));
+    return;
+  }
+
+  if (action === 'angle') {
+    const angle = topic.angles?.[Number(extraIdx)] || null;
+    const prompt = buildBotPrompt('angle', topic, state.profile, angle);
+    const sent = !state.preview && (await sendBriefToBot({ text: prompt, title: `${angle?.type || 'Angle'}: ${topic.title}` }));
+    showToast(sent ? t('sentToBot', { label: angle?.type || '' }) : t('addedDraftPreview'));
   }
 }
 
 function bindEvents() {
-  $('rail-toggle')?.addEventListener('click', () => setRailOpen(!state.railOpen));
-  $('btn-open-list-empty')?.addEventListener('click', () => setRailOpen(true));
-  $('rail-scrim')?.addEventListener('click', () => setRailOpen(false));
+  $('btn-toggle-nav')?.addEventListener('click', () => setNavOpen(!state.navOpen));
+  $('btn-close-nav')?.addEventListener('click', () => setNavOpen(false));
+  $('nav-scrim')?.addEventListener('click', () => setNavOpen(false));
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.railOpen) setRailOpen(false);
+    if (e.key === 'Escape' && state.navOpen) setNavOpen(false);
   });
 
-  $('btn-connect-monid')?.addEventListener('click', handleConnectMonid);
-  $('btn-connector-status')?.addEventListener('click', handleConnectMonid);
-  $('btn-banner-connect')?.addEventListener('click', handleConnectMonid);
-  $('btn-toggle-sample')?.addEventListener('click', handleRunScan);
-  $('btn-scan')?.addEventListener('click', handleRunScan);
-  $('btn-rescan-t1')?.addEventListener('click', handleRescanT1);
-  $('btn-refresh')?.addEventListener('click', () => {
-    if (state.radar?.mode === 'sample') {
-      state.radar = getSampleRadar(getLocale());
-      renderTopStatus();
-      renderPlatforms();
-      renderListAndFilters();
-      showToast(t('toastRefreshed'));
-    } else {
-      handleRunScan();
-    }
+  // Sidebar navigation
+  $('sidebar-nav')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-nav]');
+    if (!btn) return;
+    state.activeModule = btn.getAttribute('data-nav') || 'topics';
+    setNavOpen(false);
+    renderActiveView();
   });
+
+  // Top subtabs
+  $('subtabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-subtab]');
+    if (!btn) return;
+    state.activeSubtab = btn.getAttribute('data-subtab') || 'board';
+    renderActiveView();
+  });
+
+  $('btn-refresh')?.addEventListener('click', handleRunScan);
+  $('btn-rescan-t1')?.addEventListener('click', handleRescanT1);
+  $('btn-scan')?.addEventListener('click', handleRunScan);
 
   for (const id of ['input-niche', 'input-benchmarks', 'quota-short', 'quota-long', 'quota-video']) {
     $(id)?.addEventListener('change', readProfileInputs);
   }
 
-  $('platform-strip')?.addEventListener('click', (e) => {
-    const card = e.target.closest('[data-platform]');
-    if (!card) return;
-    const platId = card.getAttribute('data-platform');
-    if (platId === 'xhs') {
-      showToast(t('toastPlatformComing'));
-      return;
-    }
-    if (state.enabledPlatforms.has(platId)) {
-      if (state.enabledPlatforms.size > 1) state.enabledPlatforms.delete(platId);
-    } else {
-      state.enabledPlatforms.add(platId);
-    }
-    schedulePersist();
-    renderPlatforms();
+  // Source status pills (connect Monid)
+  $('source-pills')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="connect-monid"]')) handleConnectMonid();
   });
 
+  // Platform stat cards toggle
+  $('stat-cards')?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-platform]');
+    if (!card) return;
+    const id = card.getAttribute('data-platform');
+    if (id === 'xhs') return;
+    if (state.enabledPlatforms.has(id)) {
+      if (state.enabledPlatforms.size > 1) state.enabledPlatforms.delete(id);
+    } else {
+      state.enabledPlatforms.add(id);
+    }
+    schedulePersist();
+    renderHeaderAndMeta();
+  });
+
+  // Filter pills
   $('filter-row')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-filter]');
     if (!btn) return;
     state.activeFilter = btn.getAttribute('data-filter') || 'all';
-    renderListAndFilters();
+    renderBoardAndDetail();
   });
 
-  $('search-input')?.addEventListener('input', (e) => {
-    state.search = e.target.value || '';
-    renderListAndFilters();
-  });
-
+  // Topic row selection (patch in-place for zero flicker)
   $('topic-list')?.addEventListener('click', (e) => {
-    const card = e.target.closest('[data-topic-id]');
-    if (!card) return;
-    const nextId = card.getAttribute('data-topic-id');
-    if (!nextId || nextId === state.selectedId) {
-      setRailOpen(false);
-      return;
+    const row = e.target.closest('[data-topic-id]');
+    if (!row) return;
+    const nextId = row.getAttribute('data-topic-id');
+    if (!nextId || nextId === state.selectedId) return;
+    const prevEl = $('topic-list')?.querySelector(`[data-topic-id="${CSS.escape(state.selectedId || '')}"]`);
+    if (prevEl) {
+      prevEl.classList.remove('selected');
+      prevEl.setAttribute('aria-selected', 'false');
     }
-    const prevId = state.selectedId;
+    row.classList.add('selected');
+    row.setAttribute('aria-selected', 'true');
     state.selectedId = nextId;
-    patchListSelection(prevId, nextId);
     renderDetail();
-    setRailOpen(false);
   });
 
+  // Detail pane actions
   $('detail-body')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const action = btn.getAttribute('data-action');
-    const angleIdx = btn.getAttribute('data-angle-idx');
-    handleDetailAction(action, angleIdx);
+    const idx = btn.getAttribute('data-post-idx') ?? btn.getAttribute('data-angle-idx');
+    const topic = (state.radar?.topics || []).find((tp) => tp.id === state.selectedId);
+    handleTopicAction(action, topic, idx);
+  });
+
+  // Alt subtab actions (picks / evergreen / fresh)
+  $('subview-alt')?.addEventListener('click', async (e) => {
+    const pickBtn = e.target.closest('[data-pick-action]');
+    if (pickBtn) {
+      const tp = (state.radar?.topics || []).find((x) => x.id === pickBtn.getAttribute('data-topic-id'));
+      handleTopicAction(pickBtn.getAttribute('data-pick-action'), tp);
+      return;
+    }
+    const jumpBtn = e.target.closest('[data-jump-topic]');
+    if (jumpBtn) {
+      state.selectedId = jumpBtn.getAttribute('data-jump-topic');
+      state.activeSubtab = 'board';
+      renderActiveView();
+      return;
+    }
+    const egBtn = e.target.closest('[data-evergreen-send]');
+    if (egBtn) {
+      const title = egBtn.getAttribute('data-evergreen-send');
+      const sent = !state.preview && (await sendBriefToBot({ text: `请基于以下常青母题结合我「${state.profile.niche}」定位生成 3 个今日选题与大纲：\n${title}`, title }));
+      showToast(sent ? t('sentToBot', { label: title }) : t('addedDraftPreview'));
+    }
+  });
+
+  // Studio module interactions
+  $('view-module')?.addEventListener('click', async (e) => {
+    const navBtn = e.target.closest('[data-nav]');
+    if (navBtn) {
+      state.activeModule = navBtn.getAttribute('data-nav');
+      renderActiveView();
+      return;
+    }
+    const jumpBtn = e.target.closest('[data-jump-topic]');
+    if (jumpBtn) {
+      state.selectedId = jumpBtn.getAttribute('data-jump-topic');
+      state.activeModule = 'topics';
+      state.activeSubtab = 'board';
+      renderActiveView();
+      return;
+    }
+    const delBtn = e.target.closest('[data-mod-del]');
+    if (delBtn) {
+      const listKey = delBtn.getAttribute('data-mod-del');
+      const id = delBtn.getAttribute('data-item-id');
+      if (Array.isArray(state[listKey])) {
+        state[listKey] = state[listKey].filter((x) => x.id !== id);
+        schedulePersist();
+        renderActiveView();
+      }
+      return;
+    }
+    const toggleSent = e.target.closest('[data-toggle-sent]');
+    if (toggleSent) {
+      const id = toggleSent.getAttribute('data-toggle-sent');
+      const item = state.shortQueue.find((x) => x.id === id);
+      if (item) {
+        item.sent = !item.sent;
+        schedulePersist();
+        renderActiveView();
+      }
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy-text]');
+    if (copyBtn) {
+      await copyToClipboard(copyBtn.getAttribute('data-copy-text') || '');
+      showToast(t('copyBtn') + ' ✓');
+      return;
+    }
+    const sendBtn = e.target.closest('[data-mod-send]');
+    if (sendBtn) {
+      const kind = sendBtn.getAttribute('data-mod-send');
+      const id = sendBtn.getAttribute('data-item-id');
+      const map = { asset: state.assets, draft: state.drafts, short: state.shortQueue, sponsor: state.sponsors };
+      const item = (map[kind] || []).find((x) => x.id === id);
+      if (item) {
+        const text = `${item.title || item.topicTitle}\n\n${item.notes || item.hook || item.pitch || item.excerpt || ''}`;
+        const sent = !state.preview && (await sendBriefToBot({ text, title: item.title || item.topicTitle }));
+        showToast(sent ? t('sentToBot', { label: item.title || item.topicTitle }) : t('addedDraftPreview'));
+      }
+      return;
+    }
+    const actBtn = e.target.closest('[data-action]');
+    if (!actBtn) return;
+    const act = actBtn.getAttribute('data-action');
+    if (act === 'connect-monid') return handleConnectMonid();
+    if (act === 'run-t0-now') {
+      state.activeModule = 'topics';
+      renderActiveView();
+      return handleRunScan();
+    }
+    if (act === 'run-t1-now') {
+      state.activeModule = 'topics';
+      renderActiveView();
+      return handleRescanT1();
+    }
+    if (act === 'send-handoff') {
+      const text = $('handoff-text')?.value || '';
+      const sent = !state.preview && (await sendBriefToBot({ text, title: t('navHandoff') }));
+      showToast(sent ? t('sentToBot', { label: t('navHandoff') }) : t('addedDraftPreview'));
+      return;
+    }
+    if (act === 'add-review') {
+      const title = $('rev-title')?.value?.trim();
+      if (!title) return;
+      state.reviews.unshift({
+        id: `rv-${Date.now()}`,
+        title,
+        platform: $('rev-plat')?.value?.trim() || 'YouTube',
+        views: Number($('rev-views')?.value || 0),
+      });
+      schedulePersist();
+      renderActiveView();
+      return;
+    }
+    if (act === 'inspect-tools') {
+      try {
+        const tools = await inspectMonidTools();
+        state.discoveredToolsText =
+          tools.length > 0
+            ? `Tools (${tools.length}): ${tools.map((x) => x.name || x.id).join(', ')}`
+            : 'No Monid tools returned (check Monid connector authorization).';
+      } catch (err) {
+        state.discoveredToolsText = String(err?.message || err);
+      }
+      renderActiveView();
+      return;
+    }
+    if (act === 'reset-cache') {
+      state.shortQueue = [];
+      state.drafts = [];
+      state.sponsors = [];
+      state.assets = [];
+      state.reviews = [];
+      state.doneIds = new Set();
+      state.radar = getSampleRadar(getLocale());
+      schedulePersist();
+      renderActiveView();
+      showToast('OK');
+    }
+  });
+
+  $('view-module')?.addEventListener('change', (e) => {
+    const noteEl = e.target.closest('[data-draft-note]');
+    if (noteEl) {
+      const item = state.drafts.find((d) => d.id === noteEl.getAttribute('data-draft-note'));
+      if (item) {
+        item.notes = noteEl.value;
+        schedulePersist();
+      }
+    }
+    if (e.target.id === 'sched-t0') {
+      state.schedule.t0Time = e.target.value;
+      schedulePersist();
+    }
+    if (e.target.id === 'sched-t1') {
+      state.schedule.t1Time = e.target.value;
+      schedulePersist();
+    }
   });
 }
 
@@ -613,50 +776,65 @@ async function boot() {
     });
   }
 
-  // Restore persisted Bot state (graceful fallback when empty or preview)
   if (!state.preview) {
-    const [savedProfile, savedPlatforms, savedDone, savedReceipt, savedT0, savedRadar] = await Promise.all([
+    const [
+      savedProfile,
+      savedPlatforms,
+      savedDone,
+      savedReceipt,
+      savedT0,
+      savedRadar,
+      savedShort,
+      savedDrafts,
+      savedSponsors,
+      savedAssets,
+      savedReviews,
+      savedSched,
+    ] = await Promise.all([
       safeStoreGet('profile', null),
       safeStoreGet('platforms', null),
       safeStoreGet('doneIds', []),
       safeStoreGet('receipt', null),
       safeStoreGet('t0Snapshot', null),
       safeStoreGet('lastRadar', null),
+      safeStoreGet('shortQueue', []),
+      safeStoreGet('drafts', []),
+      safeStoreGet('sponsors', []),
+      safeStoreGet('assets', []),
+      safeStoreGet('reviews', []),
+      safeStoreGet('schedule', null),
     ]);
-    state.profile = savedProfile && typeof savedProfile === 'object' ? { ...getSampleProfile(locale), ...savedProfile } : getSampleProfile(locale);
-    if (Array.isArray(savedPlatforms) && savedPlatforms.length > 0) {
-      state.enabledPlatforms = new Set(savedPlatforms);
-    }
-    if (Array.isArray(savedDone)) {
-      state.doneIds = new Set(savedDone);
-    }
+
+    state.profile = savedProfile ? { ...getDefaultProfile(locale), ...savedProfile } : getDefaultProfile(locale);
+    if (Array.isArray(savedPlatforms) && savedPlatforms.length > 0) state.enabledPlatforms = new Set(savedPlatforms);
+    if (Array.isArray(savedDone)) state.doneIds = new Set(savedDone);
     state.receipt = createInitialReceipt(savedReceipt);
     state.t0Snapshot = savedT0 || null;
     state.radar = savedRadar && Array.isArray(savedRadar.topics) && savedRadar.topics.length > 0 ? savedRadar : getSampleRadar(locale);
+    if (Array.isArray(savedShort)) state.shortQueue = savedShort;
+    if (Array.isArray(savedDrafts)) state.drafts = savedDrafts;
+    if (Array.isArray(savedSponsors)) state.sponsors = savedSponsors;
+    if (Array.isArray(savedAssets)) state.assets = savedAssets;
+    if (Array.isArray(savedReviews)) state.reviews = savedReviews;
+    if (savedSched && typeof savedSched === 'object') state.schedule = { ...state.schedule, ...savedSched };
 
     const status = await getBotAndConnectorStatus();
-    state.botContext = status.botContext;
     state.monidConnected = status.monidConnected;
-
     onConnectorChange(async () => {
       const next = await getBotAndConnectorStatus();
-      const wasConnected = state.monidConnected;
       state.monidConnected = next.monidConnected;
-      renderTopStatus();
-      if (!wasConnected && state.monidConnected) {
-        showToast(t('toastConnected'));
-      }
+      renderHeaderAndMeta();
+      renderSidebar();
     });
   } else {
-    state.profile = getSampleProfile(locale);
+    state.profile = getDefaultProfile(locale);
     state.radar = getSampleRadar(locale);
     state.t0Snapshot = state.radar;
   }
 
+  state.selectedId = state.radar?.topics?.[0]?.id || null;
   syncProfileInputs();
-  renderTopStatus();
-  renderPlatforms();
-  renderListAndFilters();
+  renderActiveView();
 }
 
 boot();

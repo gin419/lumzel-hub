@@ -1170,41 +1170,6 @@
         750
       ],
       "version": "3.0.1"
-    },
-    {
-      "id": "viral-radar",
-      "title": "Viral Radar",
-      "icon": "flame",
-      "description": "Bot content workbench for discovering fast-rising viral topics across YouTube, TikTok, Reddit, X, and Douyin via Monid, tracking T0 to T1 hourly velocity, distilling comment pain points, and dispatching structured briefs straight to your Bot.",
-      "i18n": {
-        "en": {
-          "title": "Viral Radar",
-          "description": "Bot content workbench for discovering fast-rising viral topics across YouTube, TikTok, Reddit, X, and Douyin via Monid, tracking T0 to T1 hourly velocity, distilling comment pain points, and dispatching structured briefs straight to your Bot."
-        },
-        "zh-CN": {
-          "title": "今日爆款选题",
-          "description": "Bot 专属内容工作台：接入 Monid 聚合社媒接口（YouTube / TikTok / Reddit 免费 + X / 抖音按次扩展），执行 T0 初扫与 T1 增速复扫、归纳评论区痛点，并一键发给 Bot 开写小号帖、大号长文或口播大纲。",
-          "cover": {
-            "light": "preview/cover-light.zh-CN.webp",
-            "dark": "preview/cover-dark.zh-CN.webp"
-          }
-        }
-      },
-      "category": "Content",
-      "author": "Lumzel",
-      "scopes": [
-        "bot"
-      ],
-      "source": "./decks/viral-radar",
-      "cover": {
-        "light": "preview/cover-light.webp",
-        "dark": "preview/cover-dark.webp"
-      },
-      "coverViewport": [
-        1200,
-        750
-      ],
-      "version": "1.1.0"
     }
   ]
 }
